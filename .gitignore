@@ -8,6 +8,8 @@ __pycache__/
 *.tfstate.*
 crash.log
 *.tfvars
+# Test settings for the kind cluster: fake providers, no secrets.
+!tests/e2e/*.tfvars
 !*.example.tfvars
 .terraform.tfstate.lock.info
 charts/*/charts/
