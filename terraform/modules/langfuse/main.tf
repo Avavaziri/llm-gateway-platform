@@ -31,6 +31,9 @@ locals {
     postgresql = { storage = { requestedSize = "2Gi" } }
     redis      = { dataStorage = { requestedSize = "1Gi" } }
     s3 = {
+      # SeaweedFS reserves room in volume-sized pieces: 1000 MB each by default, more than a
+      # small disk can spare, and uploads then fail with "internal error".
+      master = { volumeSizeLimitMB = 100 }
       allInOne = {
         data      = { size = "5Gi" }
         resources = { requests = { cpu = "100m", memory = "256Mi" }, limits = { cpu = "1", memory = "1Gi" } }

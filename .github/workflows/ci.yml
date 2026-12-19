@@ -238,6 +238,11 @@ jobs:
       TF_VAR_client_tokens: '["e2e-token"]'
       TF_IN_AUTOMATION: "1"
     steps:
+      - name: Free disk space for Langfuse's images and storage
+        run: |
+          df -h /
+          sudo rm -rf /usr/share/dotnet /usr/local/lib/android /opt/ghc /opt/hostedtoolcache/CodeQL
+          df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
       - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
         with:
@@ -295,5 +300,7 @@ jobs:
           sleep 3
           curl -s localhost:8888/metrics | grep -E '^otelcol_(exporter_sent|exporter_send_failed|receiver_accepted)_spans' || true
           kubectl -n langfuse logs deploy/langfuse-worker --tail=100 || true
+          kubectl -n langfuse logs deploy/langfuse-s3-all-in-one --tail=60 || true
+          df -h /
           kubectl -n observability logs deploy/otel-collector --tail=100
           cat /tmp/pf-*.log || true
