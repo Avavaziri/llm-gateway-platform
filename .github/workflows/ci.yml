@@ -1,0 +1,282 @@
+name: CI
+
+on:
+  pull_request:
+  push:
+    branches: [main]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+env:
+  UV_VERSION: "0.13.10"
+  TERRAFORM_VERSION: "1.17.3"
+  TFLINT_VERSION: "v0.66.0"
+  HELM_VERSION: "v4.3.3"
+  KUBECONFORM_VERSION: "v0.8.0"
+  PROMETHEUS_VERSION: "3.17.0"
+
+jobs:
+  gateway:
+    name: Gateway lint and tests
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      # Run from gateway/ so ruff and pytest use its pyproject settings everywhere.
+      - run: uv sync --locked
+        working-directory: gateway
+      - run: uv run ruff check . ../tests ../scripts
+        working-directory: gateway
+      - run: uv run ruff format --check . ../tests ../scripts
+        working-directory: gateway
+      - run: uv run pytest
+        working-directory: gateway
+
+  prompts:
+    name: Prompts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Every prompt parses, renders its examples and uses a real route
+        run: uv run --project gateway python scripts/check_prompts.py
+      - name: A changed prompt has a higher version
+        if: github.event_name == 'pull_request'
+        run: uv run --project gateway python scripts/check_prompts.py --base "origin/${{ github.base_ref }}"
+
+  terraform:
+    name: Terraform
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: terraform-linters/setup-tflint@6ffdbaa3be476b3431f7275c26966ef32ff60337 # v6.3.2
+        with:
+          tflint_version: ${{ env.TFLINT_VERSION }}
+      - run: terraform fmt -check -recursive -diff terraform
+      - name: Validate and unit test every module and the example
+        run: |
+          for dir in terraform/modules/* terraform/examples/*; do
+            echo "::group::$dir"
+            terraform -chdir="$dir" init -backend=false -input=false
+            terraform -chdir="$dir" validate
+            terraform -chdir="$dir" test
+            echo "::endgroup::"
+          done
+      - name: tflint
+        working-directory: terraform
+        run: |
+          tflint --init --config "$PWD/.tflint.hcl"
+          tflint --recursive --config "$PWD/.tflint.hcl"
+
+  chart:
+    name: Helm chart and alerts
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - name: Install kubeconform and promtool (checksums verified)
+        run: |
+          mkdir -p "$RUNNER_TEMP/bin" && cd "$RUNNER_TEMP"
+          base=https://github.com/yannh/kubeconform/releases/download/$KUBECONFORM_VERSION
+          curl -fsSLO "$base/kubeconform-linux-amd64.tar.gz" -O "$base/CHECKSUMS"
+          grep " kubeconform-linux-amd64.tar.gz$" CHECKSUMS | sha256sum -c -
+          tar -xzf kubeconform-linux-amd64.tar.gz -C bin kubeconform
+          p=prometheus-$PROMETHEUS_VERSION.linux-amd64
+          base=https://github.com/prometheus/prometheus/releases/download/v$PROMETHEUS_VERSION
+          curl -fsSLO "$base/$p.tar.gz" -O "$base/sha256sums.txt"
+          grep " $p.tar.gz$" sha256sums.txt | sha256sum -c -
+          tar -xzf "$p.tar.gz" -C bin --strip-components=1 "$p/promtool"
+          echo "$RUNNER_TEMP/bin" >> "$GITHUB_PATH"
+      - name: Lint
+        run: |
+          for values in charts/llm-gateway/ci/*.yaml; do
+            helm lint --strict charts/llm-gateway -f "$values"
+          done
+          if helm template x charts/llm-gateway > /dev/null 2>&1; then
+            echo "the chart must refuse to render without providers and routes" >&2; exit 1
+          fi
+      - name: Rendered objects match the Kubernetes schemas
+        run: |
+          for values in charts/llm-gateway/ci/*.yaml; do
+            helm template x charts/llm-gateway -f "$values" | kubeconform -strict -summary \
+              -kubernetes-version 1.33.0 -schema-location default \
+              -schema-location 'https://raw.githubusercontent.com/datreeio/CRDs-catalog/main/{{.Group}}/{{.ResourceKind}}_{{.ResourceAPIVersion}}.json'
+          done
+      - run: uv run --project gateway pytest tests/chart -q
+      - name: Alert rules are valid and behave as tested
+        run: |
+          mkdir -p build
+          helm template x charts/llm-gateway -f charts/llm-gateway/ci/everything-values.yaml \
+            | uv run --project gateway python scripts/extract_alert_rules.py > build/alert-rules.yaml
+          promtool check rules build/alert-rules.yaml
+          promtool test rules tests/alerts/alerts_test.yaml
+
+  e2e:
+    name: End to end on kind (failover drill)
+    needs: [gateway, terraform, chart]
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      TF_VAR_provider_api_keys: '{"PRIMARY_KEY":"primary-test-key","SECONDARY_KEY":"secondary-test-key"}'
+      TF_VAR_client_tokens: '["e2e-token"]'
+      TF_IN_AUTOMATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: azure/setup-helm@2f5e7bc67f1f9972ab16657bb795f36d8f04de0e # v5.1.0
+        with:
+          version: ${{ env.HELM_VERSION }}
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: llm
+      - name: Build the gateway image and load it into kind
+        run: |
+          docker build -t llm-gateway:e2e -f gateway/Dockerfile .
+          kind load docker-image llm-gateway:e2e --name llm
+      - name: Start the fake providers
+        run: |
+          kubectl apply -f tests/e2e/fakes.yaml
+          kubectl -n llm-fakes rollout status deploy/fake-primary deploy/fake-secondary --timeout=180s
+      - name: terraform apply (examples/platform)
+        working-directory: terraform/examples/platform
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve \
+            -var kubeconfig_path="$HOME/.kube/config" -var kube_context=kind-llm \
+            -var-file=../../../tests/e2e/kind.tfvars
+      - name: helm test
+        run: helm test llm-gateway -n llm-gateway --logs
+      - run: uv sync --project gateway --locked
+      - name: Failover drill
+        env:
+          E2E_REQUIRED: "1"
+          E2E_GATEWAY_URL: http://127.0.0.1:8080
+          E2E_GATEWAY_TOKEN: e2e-token
+          E2E_PRIMARY_URL: http://127.0.0.1:8081
+          E2E_SECONDARY_URL: http://127.0.0.1:8082
+          E2E_GATEWAY_PODS: "2"
+          E2E_BREAKER_THRESHOLD: "3"
+          E2E_BREAKER_OPEN: "10"
+          E2E_TRACES: collector
+        run: |
+          tests/e2e/port-forward.sh gateway fakes
+          uv run --project gateway pytest tests/e2e -v
+      - name: Drain the primary (playbook step) and check it gets no traffic
+        env:
+          E2E_REQUIRED: "1"
+          E2E_DRAINED: primary
+          E2E_GATEWAY_URL: http://127.0.0.1:8080
+          E2E_GATEWAY_TOKEN: e2e-token
+          E2E_PRIMARY_URL: http://127.0.0.1:8081
+          E2E_SECONDARY_URL: http://127.0.0.1:8082
+        run: |
+          terraform -chdir=terraform/examples/platform apply -input=false -auto-approve \
+            -var kubeconfig_path="$HOME/.kube/config" -var kube_context=kind-llm \
+            -var-file=../../../tests/e2e/kind.tfvars -var-file=../../../tests/e2e/kind-drained.tfvars
+          kubectl -n llm-gateway rollout status deploy/llm-gateway --timeout=180s
+          tests/e2e/port-forward.sh gateway
+          uv run --project gateway pytest tests/e2e/test_drained.py -v
+      - name: What the cluster looked like
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl -n llm-gateway describe pods
+          kubectl -n llm-gateway logs -l app.kubernetes.io/name=llm-gateway --tail=200 --prefix
+          kubectl -n observability logs deploy/otel-collector --tail=100
+          cat /tmp/pf-*.log || true
+
+  e2e-langfuse:
+    name: End to end with self-hosted Langfuse
+    needs: [gateway, terraform, chart]
+    runs-on: ubuntu-latest
+    timeout-minutes: 45
+    env:
+      TF_VAR_provider_api_keys: '{"PRIMARY_KEY":"primary-test-key","SECONDARY_KEY":"secondary-test-key"}'
+      TF_VAR_client_tokens: '["e2e-token"]'
+      TF_IN_AUTOMATION: "1"
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+      - uses: hashicorp/setup-terraform@dfe3c3f87815947d99a8997f908cb6525fc44e9e # v4.0.1
+        with:
+          terraform_version: ${{ env.TERRAFORM_VERSION }}
+          terraform_wrapper: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: ${{ env.UV_VERSION }}
+          enable-cache: true
+      - uses: helm/kind-action@ea822c7bf1874f08e5a491df991c228edffc3376 # v1.15.2
+        with:
+          cluster_name: llm
+      - name: Build the gateway image and load it into kind
+        run: |
+          docker build -t llm-gateway:e2e -f gateway/Dockerfile .
+          kind load docker-image llm-gateway:e2e --name llm
+      - name: Start the fake providers
+        run: |
+          kubectl apply -f tests/e2e/fakes.yaml
+          kubectl -n llm-fakes rollout status deploy/fake-primary deploy/fake-secondary --timeout=180s
+      - name: terraform apply with Langfuse
+        working-directory: terraform/examples/platform
+        run: |
+          terraform init -input=false
+          terraform apply -input=false -auto-approve \
+            -var kubeconfig_path="$HOME/.kube/config" -var kube_context=kind-llm \
+            -var-file=../../../tests/e2e/kind.tfvars \
+            -var enable_langfuse=true -var debug_exporter=none
+      - run: uv sync --project gateway --locked
+      - name: A gateway call shows up in Langfuse
+        run: |
+          cd terraform/examples/platform
+          public=$(terraform output -raw langfuse_public_key)
+          secret=$(terraform output -raw langfuse_secret_key)
+          echo "::add-mask::$secret"
+          cd "$GITHUB_WORKSPACE"
+          tests/e2e/port-forward.sh gateway fakes langfuse
+          E2E_REQUIRED=1 E2E_TRACES=langfuse \
+          E2E_GATEWAY_URL=http://127.0.0.1:8080 E2E_GATEWAY_TOKEN=e2e-token \
+          E2E_PRIMARY_URL=http://127.0.0.1:8081 E2E_SECONDARY_URL=http://127.0.0.1:8082 \
+          E2E_BREAKER_THRESHOLD=3 E2E_BREAKER_OPEN=10 \
+          E2E_LANGFUSE_URL=http://127.0.0.1:3000 \
+          E2E_LANGFUSE_PUBLIC_KEY="$public" E2E_LANGFUSE_SECRET_KEY="$secret" \
+            uv run --project gateway pytest tests/e2e -v -k "happy_path or trace_reaches"
+      - name: What the cluster looked like
+        if: failure()
+        run: |
+          kubectl get pods -A -o wide
+          kubectl top nodes || true
+          kubectl -n langfuse get events --sort-by=.lastTimestamp | tail -40
+          kubectl -n langfuse logs deploy/langfuse-web --tail=100 || true
+          kubectl -n langfuse logs deploy/langfuse-worker --tail=100 || true
+          kubectl -n observability logs deploy/otel-collector --tail=100
+          cat /tmp/pf-*.log || true

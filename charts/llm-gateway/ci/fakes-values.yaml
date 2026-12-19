@@ -1,0 +1,29 @@
+# Used by CI's helm lint and kubeconform. Mirrors the e2e set-up: two fake upstreams.
+image:
+  repository: llm-gateway
+  tag: e2e
+config:
+  providers:
+    primary:
+      kind: anthropic
+      base_url: http://fake-primary.llm-fakes.svc
+      api_key_env: PRIMARY_KEY
+    secondary:
+      kind: openai
+      base_url: http://fake-secondary.llm-fakes.svc/v1
+      api_key_env: SECONDARY_KEY
+      max_tokens_field: max_tokens
+  routes:
+    default:
+      targets:
+        - {provider: primary, model: claude-sonnet-5-5}
+        - {provider: secondary, model: gpt-5-mini}
+    fast:
+      targets:
+        - {provider: secondary, model: gpt-5-mini}
+providerSecret:
+  existingSecret: llm-provider-keys
+auth:
+  existingSecret: llm-gateway-clients
+telemetry:
+  otlpEndpoint: http://otel-collector.observability.svc:4318

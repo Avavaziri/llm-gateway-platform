@@ -1,0 +1,11 @@
+apiVersion: v2
+name: llm-gateway
+description: Multi-provider LLM gateway with failover, rate-limit back-pressure, git-versioned prompts and OpenTelemetry tracing. Runs on any conformant Kubernetes cluster.
+type: application
+version: 0.1.0
+appVersion: "0.1.0"
+kubeVersion: ">=1.30.0-0"
+keywords: [llm, gateway, opentelemetry, langfuse, failover]
+home: https://github.com/Avavaziri/llm-gateway-platform
+sources:
+  - https://github.com/Avavaziri/llm-gateway-platform

@@ -1,0 +1,19 @@
+.venv/
+__pycache__/
+*.pyc
+.pytest_cache/
+.ruff_cache/
+.terraform/
+*.tfstate
+*.tfstate.*
+crash.log
+*.tfvars
+!*.example.tfvars
+.terraform.tfstate.lock.info
+charts/*/charts/
+*.tgz
+kubeconfig*
+build/
+
+# Lock files belong to roots (examples), not to reusable modules.
+terraform/modules/**/.terraform.lock.hcl

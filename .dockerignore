@@ -1,0 +1,7 @@
+**
+!gateway/pyproject.toml
+!gateway/uv.lock
+!gateway/README.md
+!gateway/src/**
+!prompts/*.yaml
+**/__pycache__

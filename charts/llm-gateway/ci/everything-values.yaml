@@ -1,0 +1,42 @@
+# Turns on every optional object so kubeconform and the alert tests see them all.
+image:
+  repository: llm-gateway
+  tag: e2e
+config:
+  providers:
+    anthropic:
+      kind: anthropic
+      base_url: https://api.anthropic.com
+      api_key_env: ANTHROPIC_API_KEY
+    openai:
+      kind: openai
+      base_url: https://api.openai.com/v1
+      api_key_env: OPENAI_API_KEY
+  routes:
+    default:
+      targets:
+        - {provider: anthropic, model: claude-sonnet-5-5}
+        - {provider: openai, model: gpt-5-mini}
+providerSecret:
+  existingSecret: llm-provider-keys
+auth:
+  existingSecret: llm-gateway-clients
+telemetry:
+  otlpEndpoint: http://otel-collector.observability.svc:4318
+  resourceAttributes:
+    deployment.environment.name: prod
+autoscaling:
+  enabled: true
+ingress:
+  enabled: true
+  className: nginx
+  tls:
+    - hosts: [llm-gateway.example.com]
+      secretName: llm-gateway-tls
+networkPolicy:
+  enabled: true
+metrics:
+  serviceMonitor:
+    enabled: true
+  prometheusRule:
+    enabled: true

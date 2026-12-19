@@ -1,0 +1,19 @@
+# Changing this file? Bump `version`. See prompts/README.md.
+name: classify-intent
+version: 1
+description: Put an incoming message into one of a fixed set of intents, for routing.
+route: fast
+max_tokens: 20
+variables:
+  - message
+messages:
+  - role: system
+    content: |
+      Classify the user's message into exactly one of these intents:
+      billing, technical_issue, account_access, feedback, other.
+      Reply with the intent name only, in lower case.
+  - role: user
+    content: "{{ message }}"
+examples:
+  - message: I can't log in since I changed my phone.
+  - message: Your new dashboard is great!

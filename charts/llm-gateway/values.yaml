@@ -1,0 +1,146 @@
+# Default values for llm-gateway. Nothing here is specific to a cloud: the chart uses
+# only core Kubernetes objects, plus optional prometheus-operator ones.
+
+image:
+  repository: ghcr.io/avavaziri/llm-gateway
+  # Defaults to the chart's appVersion.
+  tag: ""
+  pullPolicy: IfNotPresent
+imagePullSecrets: []
+
+replicaCount: 2
+
+# Routing, rendered as the gateway's config.yaml. Keys are the gateway's own (snake_case);
+# see gateway/src/llm_gateway/config.py. Unknown keys stop the gateway at start-up.
+config:
+  providers: {}
+  #   anthropic:
+  #     kind: anthropic
+  #     base_url: https://api.anthropic.com
+  #     api_key_env: ANTHROPIC_API_KEY
+  #   openai:
+  #     kind: openai
+  #     base_url: https://api.openai.com/v1
+  #     api_key_env: OPENAI_API_KEY
+  routes: {}
+  #   default:
+  #     targets:
+  #       - {provider: anthropic, model: claude-sonnet-5-5}
+  #       - {provider: openai, model: gpt-5-mini}
+  #   fast:
+  #     targets:
+  #       - {provider: anthropic, model: claude-haiku-5-5}
+  #       - {provider: openai, model: gpt-5-mini}
+  resilience: {}
+
+# Provider API keys. Name an existing Secret whose keys are the environment variable
+# names used in `api_key_env` (for example ANTHROPIC_API_KEY). Loaded with envFrom.
+# Keys never go in values files.
+providerSecret:
+  existingSecret: ""
+
+# Bearer tokens that callers must send. On by default: turn off only behind your own auth.
+auth:
+  enabled: true
+  existingSecret: ""
+  # Key in that Secret holding the tokens, comma or newline separated.
+  secretKey: tokens
+
+telemetry:
+  # OTLP/HTTP endpoint, usually the collector from the observability module.
+  otlpEndpoint: ""
+  serviceName: llm-gateway
+  # NO_CONTENT (default), SPAN_ONLY or SPAN_AND_EVENT. Anything but NO_CONTENT sends
+  # prompt text and model output to your tracing backend.
+  captureContent: NO_CONTENT
+  # Extra OTel resource attributes, e.g. {deployment.environment.name: prod}.
+  resourceAttributes: {}
+
+extraEnv: []
+
+serviceAccount:
+  create: true
+  name: ""
+  # For workload identity on your platform, if you need it.
+  annotations: {}
+
+podAnnotations: {}
+podLabels: {}
+
+podSecurityContext:
+  runAsNonRoot: true
+  runAsUser: 10001
+  runAsGroup: 10001
+  fsGroup: 10001
+  seccompProfile:
+    type: RuntimeDefault
+
+securityContext:
+  allowPrivilegeEscalation: false
+  readOnlyRootFilesystem: true
+  capabilities:
+    drop: [ALL]
+
+resources:
+  requests:
+    cpu: 100m
+    memory: 160Mi
+  limits:
+    memory: 512Mi
+
+terminationGracePeriodSeconds: 30
+
+service:
+  type: ClusterIP
+  port: 80
+  annotations: {}
+
+ingress:
+  enabled: false
+  className: ""
+  annotations: {}
+  hosts:
+    - host: llm-gateway.example.com
+      paths:
+        - path: /
+          pathType: Prefix
+  tls: []
+
+autoscaling:
+  enabled: false
+  minReplicas: 2
+  maxReplicas: 10
+  targetCPUUtilizationPercentage: 70
+
+podDisruptionBudget:
+  enabled: true
+  minAvailable: 1
+
+# Spread pods over nodes when possible. Set to false to supply your own constraints.
+defaultTopologySpread: true
+topologySpreadConstraints: []
+nodeSelector: {}
+tolerations: []
+affinity: {}
+
+networkPolicy:
+  enabled: false
+  # Peers allowed to call the gateway. Empty means pods in the same namespace.
+  ingressFrom: []
+
+metrics:
+  serviceMonitor:
+    enabled: false
+    interval: 30s
+    labels: {}
+  prometheusRule:
+    enabled: false
+    labels: {}
+    runbookBaseUrl: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md
+    # Alert thresholds.
+    fallbackRatio: 0.2
+    rateLimitedRatio: 0.05
+    failedRequestRatio: 0.05
+
+tests:
+  enabled: true

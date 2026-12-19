@@ -1,0 +1,126 @@
+# promtool unit tests for the chart's alert rules. CI renders the rules first:
+#   helm template ... | python scripts/extract_alert_rules.py > build/alert-rules.yaml
+#   promtool test rules tests/alerts/alerts_test.yaml
+rule_files:
+  - ../../build/alert-rules.yaml
+evaluation_interval: 1m
+
+tests:
+  - name: circuit open fires after two minutes, not before
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_circuit_state{provider="primary"}'
+        values: '0 0 1 1 1 1 1 1'
+      - series: 'llm_gateway_circuit_state{provider="secondary"}'
+        values: '0x7'
+    alert_rule_test:
+      - eval_time: 3m
+        alertname: LLMGatewayProviderCircuitOpen
+        exp_alerts: []
+      - eval_time: 5m
+        alertname: LLMGatewayProviderCircuitOpen
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: primary}
+            exp_annotations:
+              summary: "Circuit open for primary: traffic is going to the fallback."
+              runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#provider-outage
+
+  - name: ten percent failing requests is critical, one percent is not
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_requests_total{route="default",result="ok"}'
+        values: '0+90x20'
+      - series: 'llm_gateway_requests_total{route="default",result="unavailable"}'
+        values: '0+10x20'
+      - series: 'llm_gateway_requests_total{route="fast",result="ok"}'
+        values: '0+99x20'
+      - series: 'llm_gateway_requests_total{route="fast",result="rate_limited"}'
+        values: '0+0x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LLMGatewayRequestsFailing
+        exp_alerts:
+          - exp_labels: {severity: critical}
+            exp_annotations:
+              summary: More than 5% of gateway requests are failing.
+              runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#provider-outage
+
+  - name: low failure rate stays quiet
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_requests_total{route="default",result="ok"}'
+        values: '0+99x20'
+      - series: 'llm_gateway_requests_total{route="default",result="unavailable"}'
+        values: '0+1x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LLMGatewayRequestsFailing
+        exp_alerts: []
+
+  - name: a third of answers from the fallback
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_requests_total{route="default",result="ok"}'
+        values: '0+90x20'
+      - series: 'llm_gateway_fallbacks_total{route="default",provider="secondary"}'
+        values: '0+30x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LLMGatewayHighFallbackRate
+        exp_alerts:
+          - exp_labels: {severity: warning}
+            exp_annotations:
+              summary: More than 20% of answers come from a fallback provider.
+              runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#provider-outage
+
+  - name: rate limiting is reported per provider
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_provider_attempts_total{provider="primary",model="m",result="ok"}'
+        values: '0+90x20'
+      - series: 'llm_gateway_provider_attempts_total{provider="primary",model="m",result="rate_limited"}'
+        values: '0+10x20'
+      - series: 'llm_gateway_provider_attempts_total{provider="secondary",model="n",result="ok"}'
+        values: '0+50x20'
+    alert_rule_test:
+      - eval_time: 15m
+        alertname: LLMGatewayProviderRateLimited
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: primary}
+            exp_annotations:
+              summary: primary is rate limiting more than 5% of calls.
+              runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#429-rate-limit-cascade
+
+  - name: retry budget exhausted for ten minutes
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_provider_skips_total{provider="primary",reason="retry_budget"}'
+        values: '0+1x30'
+    alert_rule_test:
+      - eval_time: 8m
+        alertname: LLMGatewayRetryBudgetExhausted
+        exp_alerts: []
+      - eval_time: 20m
+        alertname: LLMGatewayRetryBudgetExhausted
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: primary}
+            exp_annotations:
+              summary: Retries to primary are being refused by the retry budget.
+              runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#429-rate-limit-cascade
+
+  - name: a provider left drained for over an hour
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_provider_drained{provider="primary"}'
+        values: '1x90'
+    alert_rule_test:
+      - eval_time: 30m
+        alertname: LLMGatewayProviderDrained
+        exp_alerts: []
+      - eval_time: 75m
+        alertname: LLMGatewayProviderDrained
+        exp_alerts:
+          - exp_labels: {severity: info, provider: primary}
+            exp_annotations:
+              summary: primary has been drained for over an hour. Undrain it when the incident is over.
+              runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#failover-verification

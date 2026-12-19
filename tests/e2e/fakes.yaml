@@ -1,0 +1,81 @@
+# Two fake LLM providers for the end-to-end tests: one speaks the Anthropic API, the other
+# the OpenAI API. Faults are switched on at run time through POST /_fault. One replica each,
+# because each fake keeps its fault and request counts in memory.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: llm-fakes
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-primary
+  namespace: llm-fakes
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fake-primary}
+  template:
+    metadata:
+      labels: {app: fake-primary}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: fake
+          image: llm-gateway:e2e
+          imagePullPolicy: Never
+          command: ["python", "-m", "llm_gateway.fake_upstream"]
+          env:
+            - {name: FAKE_NAME, value: primary}
+            - {name: FAKE_REQUIRED_KEY, value: primary-test-key}
+            - {name: FAKE_PORT, value: "8080"}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 2}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-primary
+  namespace: llm-fakes
+spec:
+  selector: {app: fake-primary}
+  ports: [{name: http, port: 80, targetPort: http}]
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: fake-secondary
+  namespace: llm-fakes
+spec:
+  replicas: 1
+  selector:
+    matchLabels: {app: fake-secondary}
+  template:
+    metadata:
+      labels: {app: fake-secondary}
+    spec:
+      securityContext: {runAsNonRoot: true, runAsUser: 10001, seccompProfile: {type: RuntimeDefault}}
+      containers:
+        - name: fake
+          image: llm-gateway:e2e
+          imagePullPolicy: Never
+          command: ["python", "-m", "llm_gateway.fake_upstream"]
+          env:
+            - {name: FAKE_NAME, value: secondary}
+            - {name: FAKE_REQUIRED_KEY, value: secondary-test-key}
+            - {name: FAKE_PORT, value: "8080"}
+          ports: [{name: http, containerPort: 8080}]
+          readinessProbe: {httpGet: {path: /healthz, port: http}, periodSeconds: 2}
+          securityContext: {allowPrivilegeEscalation: false, readOnlyRootFilesystem: true, capabilities: {drop: [ALL]}}
+          resources: {requests: {cpu: 20m, memory: 64Mi}, limits: {memory: 256Mi}}
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: fake-secondary
+  namespace: llm-fakes
+spec:
+  selector: {app: fake-secondary}
+  ports: [{name: http, port: 80, targetPort: http}]

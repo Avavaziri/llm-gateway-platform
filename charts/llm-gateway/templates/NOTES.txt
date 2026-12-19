@@ -1,0 +1,10 @@
+llm-gateway {{ .Chart.AppVersion }} is installed as {{ include "llm-gateway.fullname" . }} in {{ .Release.Namespace }}.
+
+In the cluster: http://{{ include "llm-gateway.fullname" . }}.{{ .Release.Namespace }}.svc:{{ .Values.service.port }}
+
+Routes: {{ keys .Values.config.routes | sortAlpha | join ", " }}
+{{- range $name, $p := .Values.config.providers }}{{ if $p.drained }}
+WARNING: provider {{ $name }} is DRAINED. No traffic goes to it.{{ end }}{{ end }}
+
+Check it:  helm test {{ .Release.Name }} -n {{ .Release.Namespace }}
+Runbook:   {{ .Values.metrics.prometheusRule.runbookBaseUrl }}
