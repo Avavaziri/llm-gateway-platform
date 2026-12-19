@@ -6,24 +6,44 @@ rule_files:
 evaluation_interval: 1m
 
 tests:
-  - name: circuit open fires after two minutes, not before
+  - name: circuit open fires once traffic has been turned away for two minutes, on any pod
     interval: 1m
     input_series:
-      - series: 'llm_gateway_circuit_state{provider="primary"}'
-        values: '0 0 1 1 1 1 1 1'
-      - series: 'llm_gateway_circuit_state{provider="secondary"}'
-        values: '0x7'
+      # Only one of two pods has the circuit open.
+      - series: 'llm_gateway_provider_skips_total{provider="primary",reason="circuit_open",pod="a"}'
+        values: '0 0 0 0+5x7'
+      - series: 'llm_gateway_provider_skips_total{provider="primary",reason="circuit_open",pod="b"}'
+        values: '0x10'
+      - series: 'llm_gateway_provider_skips_total{provider="secondary",reason="circuit_open",pod="a"}'
+        values: '0x10'
     alert_rule_test:
-      - eval_time: 3m
+      - eval_time: 4m
         alertname: LLMGatewayProviderCircuitOpen
         exp_alerts: []
-      - eval_time: 5m
+      - eval_time: 7m
         alertname: LLMGatewayProviderCircuitOpen
         exp_alerts:
           - exp_labels: {severity: warning, provider: primary}
             exp_annotations:
               summary: "Circuit open for primary: traffic is going to the fallback."
               runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#provider-outage
+
+  - name: circuit alert clears when no traffic is turned away any more
+    interval: 1m
+    input_series:
+      - series: 'llm_gateway_provider_skips_total{provider="primary",reason="circuit_open",pod="a"}'
+        values: '0+5x5 25x15'
+    alert_rule_test:
+      - eval_time: 4m
+        alertname: LLMGatewayProviderCircuitOpen
+        exp_alerts:
+          - exp_labels: {severity: warning, provider: primary}
+            exp_annotations:
+              summary: "Circuit open for primary: traffic is going to the fallback."
+              runbook_url: https://github.com/Avavaziri/llm-gateway-platform/blob/main/docs/playbook.md#provider-outage
+      - eval_time: 15m
+        alertname: LLMGatewayProviderCircuitOpen
+        exp_alerts: []
 
   - name: ten percent failing requests is critical, one percent is not
     interval: 1m

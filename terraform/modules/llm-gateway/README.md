@@ -18,6 +18,8 @@ module "gateway" {
       { provider = "anthropic", model = "claude-sonnet-5-5" },
       { provider = "openai", model = "gpt-5-mini" },
     ] }
+    # The prompts in prompts/ name a route; one with no route here is not served.
+    fast = { targets = [{ provider = "openai", model = "gpt-5-mini" }] }
   }
   provider_api_keys = var.provider_api_keys # or existing_provider_secret
   client_tokens     = var.client_tokens     # or existing_client_secret

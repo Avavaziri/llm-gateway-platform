@@ -191,15 +191,22 @@ def test_list_prompts_and_readiness(client):
     assert client.get("/readyz").json() == {"status": "ready"}
 
 
-def test_prompt_with_unknown_route_fails_at_start():
-    bad = parse_config(
+def test_prompts_whose_route_is_not_configured_are_not_served(caplog):
+    only_default = parse_config(
         {
             "providers": {"p": {"kind": "openai", "base_url": "https://p"}},
-            "routes": {"other": {"targets": [{"provider": "p", "model": "m"}]}},
+            "routes": {"default": {"targets": [{"provider": "p", "model": "m"}]}},
         }
     )
-    with pytest.raises(ValueError, match="unknown route"):
-        create_app(bad, PROMPTS, auth_required=False)
+    app = create_app(only_default, PROMPTS, auth_required=False)
+    assert "'classify-intent' is not served: its route 'fast'" in caplog.text
+    with TestClient(app) as c:
+        listed = c.get("/v1/prompts").json()
+        assert [p["name"] for p in listed["prompts"]] == ["summarize-ticket"]
+        assert listed["not_served"] == [{"name": "classify-intent", "route": "fast"}]
+        r = c.post("/v1/prompts/classify-intent/run", json={"variables": {"message": "hi"}})
+        assert r.status_code == 404
+        assert "needs route 'fast'" in r.json()["error"]["message"]
 
 
 def attrs(span):

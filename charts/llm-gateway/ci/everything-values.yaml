@@ -35,6 +35,14 @@ ingress:
       secretName: llm-gateway-tls
 networkPolicy:
   enabled: true
+  ingressFrom:
+    - podSelector: {}
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: ingress-nginx
+    - namespaceSelector:
+        matchLabels:
+          kubernetes.io/metadata.name: monitoring
 metrics:
   serviceMonitor:
     enabled: true

@@ -13,7 +13,8 @@ def main() -> None:
         port=int(os.environ.get("GATEWAY_PORT", "8080")),
         proxy_headers=False,
         access_log=False,
-        timeout_graceful_shutdown=20,
+        # Let calls in flight finish when the pod stops; the chart sets this.
+        timeout_graceful_shutdown=int(os.environ.get("GATEWAY_SHUTDOWN_SECONDS", "60")),
     )
 
 

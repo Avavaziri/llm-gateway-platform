@@ -57,10 +57,16 @@ app.kubernetes.io/part-of: llm-gateway-platform
 {{- end }}
 {{- $needsKeys := false }}
 {{- range .Values.config.providers }}
-{{- if .api_key_env }}{{ $needsKeys = true }}{{ end }}
+{{- if and .api_key_env (not .drained) }}{{ $needsKeys = true }}{{ end }}
 {{- end }}
 {{- if and $needsKeys (not .Values.providerSecret.existingSecret) }}
 {{- fail "a provider sets api_key_env but providerSecret.existingSecret is empty" }}
+{{- end }}
+{{- if and .Values.networkPolicy.enabled (not .Values.networkPolicy.ingressFrom) (or .Values.ingress.enabled .Values.metrics.serviceMonitor.enabled) }}
+{{- fail "networkPolicy.ingressFrom is empty, which only lets pods in this namespace in: add your ingress controller's and Prometheus's namespaces, or the Ingress and the metrics scrape are blocked" }}
+{{- end }}
+{{- if lt (int .Values.terminationGracePeriodSeconds) 20 }}
+{{- fail "terminationGracePeriodSeconds must be at least 20: the pod waits 5 s before stopping and needs time to finish calls in flight" }}
 {{- end }}
 {{- if and .Values.autoscaling.enabled (lt (int .Values.autoscaling.minReplicas) 2) .Values.podDisruptionBudget.enabled }}
 {{- fail "autoscaling.minReplicas must be at least 2 when the PodDisruptionBudget is enabled" }}
@@ -89,7 +95,9 @@ app.kubernetes.io/part-of: llm-gateway-platform
     summary: More than {{ mulf $r.failedRequestRatio 100 }}% of gateway requests are failing.
     runbook_url: {{ $r.runbookBaseUrl }}#provider-outage
 - alert: LLMGatewayProviderCircuitOpen
-  expr: max by (provider) (llm_gateway_circuit_state) == 1
+  # Counts requests actually turned away by an open circuit, summed over pods: a per-pod
+  # state gauge would miss half-open flapping and stay stale on a quiet provider.
+  expr: sum by (provider) (rate(llm_gateway_provider_skips_total{reason="circuit_open"}[5m])) > 0
   for: 2m
   labels:
     severity: warning

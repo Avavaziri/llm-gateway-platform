@@ -148,3 +148,46 @@ def test_only_portable_api_groups_are_used():
     text = yaml.safe_dump_all(docs).lower()
     for cloud_marker in ("amazonaws.com", "azure.com", "cloud.google.com", "gke.io"):
         assert cloud_marker not in text
+
+
+def test_draining_every_keyed_provider_needs_no_key_secret():
+    docs = render(
+        FAKES,
+        sets=[
+            "providerSecret.existingSecret=",
+            "config.providers.primary.drained=true",
+            "config.providers.secondary.drained=true",
+        ],
+    )
+    assert deployment(docs)
+
+
+def test_the_service_never_selects_the_test_pod():
+    docs = render(FAKES)
+    selector = by_kind(docs, "Service")[0]["spec"]["selector"]
+    test_pod = by_kind(docs, "Pod")[0]
+    labels = test_pod["metadata"]["labels"]
+    assert not all(labels.get(k) == v for k, v in selector.items())
+
+
+def test_network_policy_must_let_the_ingress_and_prometheus_in():
+    err = render(EVERYTHING, sets=["networkPolicy.ingressFrom=null"], expect_error=True)
+    assert "networkPolicy.ingressFrom is empty" in err
+    policy = by_kind(render(EVERYTHING), "NetworkPolicy")[0]
+    assert len(policy["spec"]["ingress"][0]["from"]) == 3
+
+
+def test_the_ingress_publishes_the_api_only():
+    ingress = by_kind(render(EVERYTHING), "Ingress")[0]
+    paths = [p["path"] for r in ingress["spec"]["rules"] for p in r["http"]["paths"]]
+    assert paths == ["/v1"], "metrics and health checks must stay inside the cluster"
+
+
+def test_calls_in_flight_get_time_to_finish_when_pods_stop():
+    docs = render(FAKES)
+    grace = deployment(docs)["spec"]["template"]["spec"]["terminationGracePeriodSeconds"]
+    shutdown = int(env_of(docs)["GATEWAY_SHUTDOWN_SECONDS"]["value"])
+    assert shutdown >= 60, "must outlast the default 60 s request deadline"
+    assert shutdown + 5 < grace, "preStop sleep plus shutdown must fit in the grace period"
+    err = render(FAKES, sets=["terminationGracePeriodSeconds=10"], expect_error=True)
+    assert "at least 20" in err

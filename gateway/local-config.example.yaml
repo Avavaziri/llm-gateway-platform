@@ -1,0 +1,19 @@
+# Runs the gateway on a laptop against the two fake providers (see README.md).
+providers:
+  primary:
+    kind: anthropic
+    base_url: http://127.0.0.1:18081
+    api_key_env: PRIMARY_KEY
+  secondary:
+    kind: openai
+    base_url: http://127.0.0.1:18082/v1
+    api_key_env: SECONDARY_KEY
+    max_tokens_field: max_tokens
+routes:
+  default:
+    targets:
+      - {provider: primary, model: claude-sonnet-5-5}
+      - {provider: secondary, model: gpt-5-mini}
+  fast:
+    targets:
+      - {provider: secondary, model: gpt-5-mini}

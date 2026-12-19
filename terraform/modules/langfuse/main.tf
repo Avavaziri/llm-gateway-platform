@@ -41,7 +41,8 @@ locals {
   values = {
     fullnameOverride = var.name
     langfuse = {
-      nextauth = { url = var.public_url == null ? local.base_url : var.public_url }
+      # Sign-in redirects go here; localhost:3000 matches kubectl port-forward.
+      nextauth = { url = var.public_url == null ? "http://localhost:3000" : var.public_url }
       features = { telemetryEnabled = var.telemetry_enabled, signUpDisabled = true }
       additionalEnv = [for env in local.init_env_names : {
         name      = env

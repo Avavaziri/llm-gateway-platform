@@ -33,6 +33,10 @@ run "small_is_the_default_and_telemetry_is_off" {
     error_message = "small must run one Keeper"
   }
   assert {
+    condition     = yamldecode(helm_release.langfuse.values[1]).langfuse.nextauth.url == "http://localhost:3000"
+    error_message = "without public_url, sign-in must work through a port-forward"
+  }
+  assert {
     condition     = yamldecode(helm_release.langfuse.values[1]).langfuse.features.telemetryEnabled == false
     error_message = "usage statistics must be off unless asked"
   }

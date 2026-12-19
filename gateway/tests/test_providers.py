@@ -10,6 +10,7 @@ from llm_gateway.providers import (
     Misconfigured,
     OpenAIProvider,
     RateLimited,
+    TimedOut,
     Unavailable,
     classify,
     parse_retry_after,
@@ -180,10 +181,47 @@ async def test_transport_errors_and_garbage_become_unavailable(monkeypatch):
 
     o = openai(monkeypatch)
     o.client = httpx.AsyncClient(transport=httpx.MockTransport(boom))
-    with pytest.raises(Unavailable, match="connection failed"):
+    with pytest.raises(Unavailable, match="request failed: ConnectError"):
         await o.complete("m", MSGS, 10, None, timeout=5)
     o.client = httpx.AsyncClient(
         transport=httpx.MockTransport(lambda r: httpx.Response(200, json={"unexpected": True}))
     )
     with pytest.raises(Unavailable, match="could not read"):
+        await o.complete("m", MSGS, 10, None, timeout=5)
+
+
+def reply(status, body):
+    return httpx.Response(status, json=body, request=httpx.Request("POST", "https://x"))
+
+
+def test_billing_problems_fail_over_instead_of_reaching_the_caller():
+    billing = {"type": "error", "error": {"type": "billing_error", "message": "card declined"}}
+    assert isinstance(classify(reply(402, billing), "a"), Misconfigured)
+    low_credit = {
+        "type": "error",
+        "error": {
+            "type": "invalid_request_error",
+            "message": "Your credit balance is too low to access the Anthropic API.",
+        },
+    }
+    assert isinstance(classify(reply(400, low_credit), "a"), Misconfigured)
+    wrong = {"type": "error", "error": {"type": "invalid_request_error", "message": "bad role"}}
+    assert isinstance(classify(reply(400, wrong), "a"), BadRequest)
+
+
+@pytest.mark.anyio
+async def test_a_timeout_is_its_own_kind_and_other_http_errors_are_unavailable(monkeypatch):
+    def slow(request):
+        raise httpx.ReadTimeout("slow", request=request)
+
+    o = openai(monkeypatch)
+    o.client = httpx.AsyncClient(transport=httpx.MockTransport(slow))
+    with pytest.raises(TimedOut):
+        await o.complete("m", MSGS, 10, None, timeout=5)
+
+    def garbled(request):
+        raise httpx.DecodingError("bad gzip", request=request)
+
+    o.client = httpx.AsyncClient(transport=httpx.MockTransport(garbled))
+    with pytest.raises(Unavailable, match="DecodingError"):
         await o.complete("m", MSGS, 10, None, timeout=5)

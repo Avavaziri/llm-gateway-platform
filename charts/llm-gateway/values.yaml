@@ -88,7 +88,9 @@ resources:
   limits:
     memory: 512Mi
 
-terminationGracePeriodSeconds: 30
+# Long enough for calls in flight to finish when pods roll (a drain rolls them): the
+# gateway gets this minus 10 s to finish, which should exceed the request deadline.
+terminationGracePeriodSeconds: 75
 
 service:
   type: ClusterIP
@@ -101,8 +103,9 @@ ingress:
   annotations: {}
   hosts:
     - host: llm-gateway.example.com
+      # Only the API: /metrics and the health checks stay inside the cluster.
       paths:
-        - path: /
+        - path: /v1
           pathType: Prefix
   tls: []
 
@@ -125,7 +128,9 @@ affinity: {}
 
 networkPolicy:
   enabled: false
-  # Peers allowed to call the gateway. Empty means pods in the same namespace.
+  # Peers allowed to call the gateway. Empty means pods in the same namespace only; with
+  # the Ingress or ServiceMonitor on, list the ingress controller's and Prometheus's
+  # namespaces too (the chart refuses to render otherwise).
   ingressFrom: []
 
 metrics:

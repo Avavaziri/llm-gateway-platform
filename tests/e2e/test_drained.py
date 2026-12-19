@@ -23,6 +23,14 @@ def healthy_providers(env: Env):
 
 def test_a_drained_provider_gets_no_traffic(env: Env) -> None:
     assert DRAINED == "primary", "this drill drains the primary"
+    env.wait_until(
+        lambda: (
+            'llm_gateway_provider_drained{provider="primary"} 1.0'
+            in env.gateway.get("/metrics").text
+        ),
+        30,
+        "a gateway pod running with the primary drained",
+    )
     for _ in range(10):
         response = env.chat()
         assert response.status_code == 200, response.text

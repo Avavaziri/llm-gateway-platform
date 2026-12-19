@@ -10,9 +10,10 @@ gateway_image = {
 
 providers_config = {
   primary = {
-    kind        = "anthropic"
-    base_url    = "http://fake-primary.llm-fakes.svc"
-    api_key_env = "PRIMARY_KEY"
+    kind            = "anthropic"
+    base_url        = "http://fake-primary.llm-fakes.svc"
+    api_key_env     = "PRIMARY_KEY"
+    timeout_seconds = 2
   }
   secondary = {
     kind             = "openai"

@@ -20,6 +20,9 @@ def test_fake_speaks_both_protocols_and_injects_faults():
     c.post("/_fault", json={"mode": "quota"})
     q = c.post("/v1/chat/completions", json=msg, headers={"Authorization": "Bearer k"})
     assert q.json()["error"]["code"] == "insufficient_quota"
-    assert c.get("/_stats").json()["by_status"] == {"200": 2, "401": 1, "429": 2, "529": 1}
+    q = c.post("/v1/messages", json=msg, headers={"x-api-key": "k"})
+    assert q.status_code == 400 and "credit balance" in q.json()["error"]["message"]
+    counts = {"200": 2, "400": 1, "401": 1, "429": 2, "529": 1}
+    assert c.get("/_stats").json()["by_status"] == counts
     c.post("/_reset")
     assert c.get("/_stats").json()["requests"] == 0

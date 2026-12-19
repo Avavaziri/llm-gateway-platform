@@ -3,8 +3,11 @@ apiVersion: v1
 kind: Pod
 metadata:
   name: {{ include "llm-gateway.fullname" . }}-test-readyz
+  # Not the selector labels: the Service must never send traffic to this pod.
   labels:
-    {{- include "llm-gateway.labels" . | nindent 4 }}
+    app.kubernetes.io/name: {{ include "llm-gateway.name" . }}-test
+    app.kubernetes.io/instance: {{ .Release.Name }}
+    app.kubernetes.io/managed-by: {{ .Release.Service }}
   annotations:
     helm.sh/hook: test
     helm.sh/hook-delete-policy: before-hook-creation,hook-succeeded

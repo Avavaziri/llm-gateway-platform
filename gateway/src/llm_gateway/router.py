@@ -2,9 +2,11 @@
 
 For each target, in order:
   skip it if drained, its circuit is open, it is cooling down after a 429, or it is full;
-  call it; on a 5xx or timeout retry it (jittered backoff, within the retry budget and the
-  request deadline); on a 429, 401, 403 or 404 move straight to the next target;
-  on a 400 give up, because every provider would refuse the same request.
+  call it; on a 5xx retry it (jittered backoff, within the retry budget and the request
+  deadline); on a timeout, 429, 401, 402, 403, 404 or billing error move straight to the
+  next target; on a 400 give up, because every provider would refuse the same request.
+While later targets remain, one attempt may use at most half of the time left, so a hung
+provider cannot use up the whole deadline before the fallback is tried.
 If every target fails, the caller gets 429 or 503 with a Retry-After, so it backs off too.
 """
 
@@ -27,6 +29,7 @@ from .providers import (
     Provider,
     ProviderError,
     RateLimited,
+    TimedOut,
 )
 from .resilience import CircuitBreaker, Clock, Cooldown, Limiter, RetryBudget
 
@@ -140,6 +143,10 @@ class Router:
         skips: list[tuple[str, str]] = []
         span = trace.get_current_span()
 
+        def failed(target, exc: ProviderError) -> None:
+            attempts.append(Attempt(target.provider, target.model, exc.kind, exc.status))
+            self.metrics.attempts.labels(target.provider, target.model, exc.kind).inc()
+
         def skip(provider: str, reason: str) -> None:
             skips.append((provider, reason))
             self.metrics.skips.labels(provider, reason).inc()
@@ -158,96 +165,108 @@ class Router:
                 skip(target.provider, "circuit_open")
                 continue
 
-            for attempt_no in range(route.attempts_per_target):
-                if attempt_no > 0:
-                    if not self.budget.try_spend():
-                        skip(target.provider, "retry_budget")
+            try:
+                for attempt_no in range(route.attempts_per_target):
+                    if attempt_no > 0:
+                        if not self.budget.try_spend():
+                            skip(target.provider, "retry_budget")
+                            break
+                        delay = self._backoff(attempt_no)
+                        if self.clock() + delay >= deadline:
+                            break
+                        span.add_event(
+                            "retry.backoff",
+                            {"provider": target.provider, "delay_seconds": round(delay, 3)},
+                        )
+                        await self.sleep(delay)
+                    remaining = deadline - self.clock()
+                    if remaining <= 0:
                         break
-                    delay = self._backoff(attempt_no)
-                    if self.clock() + delay >= deadline:
+                    if not state.limiter.try_acquire():
+                        skip(target.provider, "saturated")
                         break
-                    span.add_event(
-                        "retry.backoff",
-                        {"provider": target.provider, "delay_seconds": round(delay, 3)},
-                    )
-                    await self.sleep(delay)
-                remaining = deadline - self.clock()
-                if remaining <= 0:
-                    break
-                if not state.limiter.try_acquire():
-                    skip(target.provider, "saturated")
-                    break
-                self.metrics.in_flight.labels(target.provider).inc()
-                started = self.clock()
-                try:
-                    with telemetry.provider_span(
-                        target.provider,
-                        target.model,
-                        max_tokens,
-                        temperature,
-                        attempt_no + 1,
-                        messages,
-                    ) as pspan:
-                        completion = await state.provider.complete(
+                    self.metrics.in_flight.labels(target.provider).inc()
+                    started = self.clock()
+                    try:
+                        with telemetry.provider_span(
+                            target.provider,
                             target.model,
-                            messages,
                             max_tokens,
                             temperature,
-                            timeout=min(state.config.timeout_seconds, remaining),
+                            attempt_no + 1,
+                            messages,
+                        ) as pspan:
+                            completion = await state.provider.complete(
+                                target.model,
+                                messages,
+                                max_tokens,
+                                temperature,
+                                timeout=self._attempt_timeout(
+                                    state, remaining, len(route.targets) - index - 1
+                                ),
+                            )
+                            telemetry.record_completion(pspan, completion)
+                    except RateLimited as exc:
+                        cooldown = min(
+                            exc.retry_after
+                            if exc.retry_after is not None
+                            else res.default_rate_limit_cooldown_seconds,
+                            res.max_rate_limit_cooldown_seconds,
                         )
-                        telemetry.record_completion(pspan, completion)
-                except RateLimited as exc:
-                    cooldown = min(
-                        exc.retry_after
-                        if exc.retry_after is not None
-                        else res.default_rate_limit_cooldown_seconds,
-                        res.max_rate_limit_cooldown_seconds,
-                    )
-                    state.cooldown.start(cooldown)
-                    state.breaker.release_probe()
-                    attempts.append(Attempt(target.provider, target.model, exc.kind, exc.status))
-                    self.metrics.attempts.labels(target.provider, target.model, exc.kind).inc()
-                    break
-                except BadRequest as exc:
-                    state.breaker.release_probe()
-                    attempts.append(Attempt(target.provider, target.model, exc.kind, exc.status))
-                    self.metrics.attempts.labels(target.provider, target.model, exc.kind).inc()
-                    raise
-                except Misconfigured as exc:
-                    state.breaker.record_failure()
-                    attempts.append(Attempt(target.provider, target.model, exc.kind, exc.status))
-                    self.metrics.attempts.labels(target.provider, target.model, exc.kind).inc()
-                    break
-                except ProviderError as exc:
-                    state.breaker.record_failure()
-                    attempts.append(Attempt(target.provider, target.model, exc.kind, exc.status))
-                    self.metrics.attempts.labels(target.provider, target.model, exc.kind).inc()
-                    if state.breaker.state != "closed":
+                        state.cooldown.start(cooldown)
+                        state.breaker.release_probe()
+                        failed(target, exc)
                         break
-                    continue
-                else:
-                    state.breaker.record_success()
-                    attempts.append(Attempt(target.provider, target.model, "ok", 200))
-                    m = self.metrics
-                    m.attempts.labels(target.provider, target.model, "ok").inc()
-                    m.latency.labels(target.provider, target.model).observe(self.clock() - started)
-                    for direction, count in (
-                        ("input", completion.input_tokens),
-                        ("output", completion.output_tokens),
-                    ):
-                        if count:
-                            m.tokens.labels(target.provider, target.model, direction).inc(count)
-                    if index > 0:
-                        m.fallbacks.labels(route.name, target.provider).inc()
-                    return RouteResult(completion, target.provider, route.name, index > 0, attempts)
-                finally:
-                    state.limiter.release()
-                    self.metrics.in_flight.labels(target.provider).dec()
-                    self._publish_breaker(target.provider)
-            # A half-open probe that never reached the provider must not block later probes.
-            state.breaker.release_probe()
+                    except BadRequest as exc:
+                        state.breaker.release_probe()
+                        failed(target, exc)
+                        raise
+                    except Misconfigured as exc:
+                        state.breaker.record_failure()
+                        failed(target, exc)
+                        break
+                    except TimedOut as exc:
+                        state.breaker.record_failure()
+                        failed(target, exc)
+                        break
+                    except ProviderError as exc:
+                        state.breaker.record_failure()
+                        failed(target, exc)
+                        if state.breaker.state != "closed":
+                            break
+                        continue
+                    else:
+                        state.breaker.record_success()
+                        attempts.append(Attempt(target.provider, target.model, "ok", 200))
+                        m = self.metrics
+                        m.attempts.labels(target.provider, target.model, "ok").inc()
+                        elapsed = self.clock() - started
+                        m.latency.labels(target.provider, target.model).observe(elapsed)
+                        for direction, count in (
+                            ("input", completion.input_tokens),
+                            ("output", completion.output_tokens),
+                        ):
+                            if count:
+                                m.tokens.labels(target.provider, target.model, direction).inc(count)
+                        if index > 0:
+                            m.fallbacks.labels(route.name, target.provider).inc()
+                        return RouteResult(
+                            completion, target.provider, route.name, index > 0, attempts
+                        )
+                    finally:
+                        state.limiter.release()
+                        self.metrics.in_flight.labels(target.provider).dec()
+                        self._publish_breaker(target.provider)
+            finally:
+                # A half-open probe that ended without a verdict must not block later ones.
+                state.breaker.release_probe()
 
         raise self._exhausted(route, attempts, skips)
+
+    @staticmethod
+    def _attempt_timeout(state: ProviderState, remaining: float, targets_after: int) -> float:
+        share = remaining / 2 if targets_after else remaining
+        return min(state.config.timeout_seconds, share)
 
     def _exhausted(
         self, route: Route, attempts: list[Attempt], skips: list[tuple[str, str]]

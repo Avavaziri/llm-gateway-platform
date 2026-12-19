@@ -53,8 +53,16 @@ class Unavailable(ProviderError):
     kind = "unavailable"
 
 
+class TimedOut(Unavailable):
+    """No answer in time. Not retried on the same provider: a hung provider would eat the
+    whole request deadline."""
+
+    kind = "timeout"
+
+
 class Misconfigured(ProviderError):
-    """401/403/404: our key or model name is wrong for this provider. Fail over, don't retry."""
+    """401/402/403/404 and billing errors: our key, model name or credit is wrong for this
+    provider. Fail over, don't retry."""
 
     kind = "misconfigured"
 
@@ -107,9 +115,23 @@ def _error_codes(response: httpx.Response) -> set[str]:
     return {str(v) for v in (error.get("code"), error.get("type"), details.get("error_code")) if v}
 
 
+def _is_billing_error(response: httpx.Response) -> bool:
+    # Anthropic: 402 billing_error, and historically a 400 "credit balance is too low".
+    if "billing_error" in _error_codes(response):
+        return True
+    try:
+        error = response.json().get("error") or {}
+        message = str(error.get("message", "")) if isinstance(error, dict) else ""
+    except ValueError:
+        return False
+    return "credit balance" in message.lower()
+
+
 def classify(response: httpx.Response, provider: str) -> ProviderError:
     status = response.status_code
     detail = f"{provider} returned HTTP {status}"
+    if status == 402 or (status in (400, 403) and _is_billing_error(response)):
+        return Misconfigured(f"{detail} (billing or credit problem)", status=status)
     if status == 429:
         if _error_codes(response) & QUOTA_CODES:
             return Misconfigured(f"{detail} (quota or spend limit reached)", status=status)
@@ -148,9 +170,9 @@ class Provider:
         try:
             response = await self.client.post(url, headers=headers, json=body, timeout=timeout)
         except httpx.TimeoutException as exc:
-            raise Unavailable(f"{self.name} timed out after {timeout:.1f}s") from exc
-        except httpx.TransportError as exc:
-            raise Unavailable(f"{self.name} connection failed: {type(exc).__name__}") from exc
+            raise TimedOut(f"{self.name} timed out after {timeout:.1f}s") from exc
+        except httpx.HTTPError as exc:
+            raise Unavailable(f"{self.name} request failed: {type(exc).__name__}") from exc
         if response.status_code != 200:
             raise classify(response, self.name)
         try:

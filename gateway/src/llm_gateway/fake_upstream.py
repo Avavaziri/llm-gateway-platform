@@ -7,6 +7,8 @@ playbook simulate an outage or a 429 storm without touching a real provider:
 
   POST /_fault  {"mode": "none" | "error" | "rate_limit" | "slow" | "quota",
                  "status": 503, "retry_after": 30, "delay_seconds": 5}
+                "quota" is out of credit: a 400 on the Anthropic API, a 429
+                insufficient_quota on the OpenAI API, as the real providers answer.
   GET  /_stats  request counts by status
   POST /_reset  clear the fault and the counts
 
@@ -54,10 +56,25 @@ def create_fake(name: str, required_key: str | None = None) -> FastAPI:
                 return JSONResponse({"error": {"type": "authentication_error"}}, status_code=401)
         fault: Fault = state["fault"]
         if fault.mode == "slow":
+            # Counted on arrival, so a request still held when a test ends is not
+            # counted in the next one.
+            state["counts"][200] += 1
             await asyncio.sleep(fault.delay_seconds)
-        elif fault.mode == "error":
+            return None
+        if fault.mode == "error":
             state["counts"][fault.status] += 1
             return JSONResponse({"error": {"type": "api_error"}}, status_code=fault.status)
+        elif fault.mode == "quota" and protocol == "anthropic":
+            # Out of credit, as Anthropic reports it: a 400, not a 429.
+            state["counts"][400] += 1
+            body = {
+                "type": "error",
+                "error": {
+                    "type": "invalid_request_error",
+                    "message": "Your credit balance is too low to access the Anthropic API.",
+                },
+            }
+            return JSONResponse(body, status_code=400)
         elif fault.mode in ("rate_limit", "quota"):
             state["counts"][429] += 1
             headers = {}

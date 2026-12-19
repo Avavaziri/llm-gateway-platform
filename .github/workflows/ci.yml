@@ -185,7 +185,8 @@ jobs:
           E2E_GATEWAY_TOKEN: e2e-token
           E2E_PRIMARY_URL: http://127.0.0.1:8081
           E2E_SECONDARY_URL: http://127.0.0.1:8082
-          E2E_GATEWAY_PODS: "2"
+          # kubectl port-forward reaches one pod, so the per-pod bounds are checked for one.
+          E2E_GATEWAY_PODS: "1"
           E2E_BREAKER_THRESHOLD: "3"
           E2E_BREAKER_OPEN: "10"
           E2E_TRACES: collector
@@ -205,6 +206,16 @@ jobs:
             -var kubeconfig_path="$HOME/.kube/config" -var kube_context=kind-llm \
             -var-file=../../../tests/e2e/kind.tfvars -var-file=../../../tests/e2e/kind-drained.tfvars
           kubectl -n llm-gateway rollout status deploy/llm-gateway --timeout=180s
+          # Old pods stay Ready during their preStop pause; wait until only the new ones exist.
+          hash=$(kubectl -n llm-gateway get deploy/llm-gateway -o jsonpath='{.metadata.annotations.deployment\.kubernetes\.io/revision}')
+          rs=$(kubectl -n llm-gateway get rs -l app.kubernetes.io/name=llm-gateway -o json \
+            | jq -r --arg rev "$hash" '.items[] | select(.metadata.annotations["deployment.kubernetes.io/revision"] == $rev) | .metadata.labels["pod-template-hash"]')
+          for _ in $(seq 1 90); do
+            old=$(kubectl -n llm-gateway get pods -l "app.kubernetes.io/name=llm-gateway,pod-template-hash!=$rs" -o name | wc -l)
+            [ "$old" -eq 0 ] && break
+            sleep 1
+          done
+          [ "$old" -eq 0 ] || { echo "old gateway pods are still running" >&2; exit 1; }
           tests/e2e/port-forward.sh gateway
           uv run --project gateway pytest tests/e2e/test_drained.py -v
       - name: What the cluster looked like
@@ -279,6 +290,10 @@ jobs:
           kubectl top nodes || true
           kubectl -n langfuse get events --sort-by=.lastTimestamp | tail -40
           kubectl -n langfuse logs deploy/langfuse-web --tail=100 || true
+          # Did the collector manage to send? Its own counters say, by exporter.
+          kubectl -n observability port-forward deploy/otel-collector 8888:8888 >/dev/null 2>&1 &
+          sleep 3
+          curl -s localhost:8888/metrics | grep -E '^otelcol_(exporter_sent|exporter_send_failed|receiver_accepted)_spans' || true
           kubectl -n langfuse logs deploy/langfuse-worker --tail=100 || true
           kubectl -n observability logs deploy/otel-collector --tail=100
           cat /tmp/pf-*.log || true

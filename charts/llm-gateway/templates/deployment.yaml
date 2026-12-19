@@ -53,6 +53,8 @@ spec:
           env:
             - name: GATEWAY_CONFIG
               value: /etc/llm-gateway/config.yaml
+            - name: GATEWAY_SHUTDOWN_SECONDS
+              value: {{ sub .Values.terminationGracePeriodSeconds 10 | quote }}
             - name: GATEWAY_AUTH
               value: {{ ternary "required" "disabled" .Values.auth.enabled }}
             {{- if .Values.auth.enabled }}

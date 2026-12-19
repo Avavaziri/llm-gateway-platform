@@ -8,6 +8,7 @@ import re
 import secrets
 import shutil
 import subprocess
+import time
 from pathlib import Path
 
 import httpx
@@ -76,6 +77,17 @@ def test_provider_outage_fails_over_and_the_circuit_stops_the_calls(env: Env) ->
     # Recovery: once the primary is healthy, the half-open probe closes the circuit.
     env.primary.reset()
     env.wait_for_primary()
+
+
+def test_a_hung_provider_fails_over_within_its_timeout(env: Env) -> None:
+    # kind.tfvars gives the primary a 2 s timeout; the fake holds each request for 15 s.
+    env.primary.fault("slow", delay_seconds=15)
+    started = time.monotonic()
+    response = env.chat()
+    elapsed = time.monotonic() - started
+    assert response.status_code == 200, response.text
+    assert response.json()["x_gateway"]["provider"] == "secondary"
+    assert elapsed < 10, f"took {elapsed:.1f}s: the hung provider was retried or waited out"
 
 
 def test_429_cools_the_provider_down_instead_of_hammering_it(env: Env) -> None:
@@ -155,22 +167,31 @@ def _wait_for_trace_in_collector_logs(env: Env, trace_id: str) -> None:
 
 
 def _wait_for_trace_in_langfuse(env: Env, trace_id: str) -> None:
+    # The v2 Observations API is Langfuse's real-time read path for OTLP data sent with
+    # x-langfuse-ingestion-version: 4; the older /traces API can lag by minutes.
     base = os.environ["E2E_LANGFUSE_URL"].rstrip("/")
     public, secret = os.environ["E2E_LANGFUSE_PUBLIC_KEY"], os.environ["E2E_LANGFUSE_SECRET_KEY"]
     auth = base64.b64encode(f"{public}:{secret}".encode()).decode()
-    found: dict = {}
+    seen: dict = {"status": None, "rows": []}
 
     def stored() -> bool:
         r = httpx.get(
-            f"{base}/api/public/traces/{trace_id}",
+            f"{base}/api/public/v2/observations",
+            params={"traceId": trace_id, "fields": "core,basic,model"},
             headers={"Authorization": f"Basic {auth}"},
             timeout=10,
         )
+        seen["status"] = r.status_code
         if r.status_code != 200:
+            seen["body"] = r.text[:300]
             return False
-        found.update(r.json())
-        return any(o.get("type") == "GENERATION" for o in found.get("observations", []))
+        seen["rows"] = r.json().get("data", [])
+        return any(o.get("type") == "GENERATION" for o in seen["rows"])
 
-    env.wait_until(stored, 300, f"trace {trace_id} with a generation in Langfuse")
-    generation = next(o for o in found["observations"] if o.get("type") == "GENERATION")
-    assert generation.get("model") == "claude-sonnet-5-5", generation
+    try:
+        env.wait_until(stored, 180, f"trace {trace_id} with a generation in Langfuse")
+    except AssertionError as exc:
+        raise AssertionError(f"{exc}; last answer from Langfuse: {seen}") from None
+    generation = next(o for o in seen["rows"] if o.get("type") == "GENERATION")
+    model = generation.get("providedModelName") or generation.get("model")
+    assert model == "claude-sonnet-5-5", generation

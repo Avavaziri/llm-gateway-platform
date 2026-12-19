@@ -29,7 +29,9 @@ once and never expanded again, so a user who types `{{ x }}` gets those characte
 2. Every example renders.
 3. A file changed in the PR has a higher `version` than on the base branch, and a new
    file starts at version 1.
-4. Every prompt's `route` exists in the chart's default values.
+4. Every prompt's `route` exists in the routes CI deploys (`charts/llm-gateway/ci/fakes-values.yaml`).
+   Your own deployment may define fewer routes: the gateway then logs a warning at start,
+   lists the prompt under `not_served` on `/v1/prompts`, and answers 404 when it is run.
 
 ## Seeing a change in production
 

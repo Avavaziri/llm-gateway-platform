@@ -58,7 +58,7 @@ variable "size" {
 }
 
 variable "public_url" {
-  description = "Address people open Langfuse at. null means the in-cluster address (use kubectl port-forward)."
+  description = "Address people open Langfuse at. null means http://localhost:3000, through kubectl -n <namespace> port-forward svc/<name>-web 3000:3000."
   type        = string
   default     = null
 }

@@ -10,6 +10,7 @@ GET  /metrics                Prometheus
 from __future__ import annotations
 
 import hmac
+import logging
 import math
 import os
 from contextlib import asynccontextmanager
@@ -31,6 +32,8 @@ from .metrics import Metrics
 from .prompts import Prompt, PromptError, load_prompts
 from .providers import BadRequest, Provider, build_provider
 from .router import NoTargetAvailable, Router
+
+log = logging.getLogger("llm_gateway")
 
 MAX_TEXT = 100_000
 
@@ -129,9 +132,11 @@ def create_app(
     metrics: Metrics | None = None,
     router: Router | None = None,
 ) -> FastAPI:
-    for prompt in prompts.values():
-        if prompt.route not in config.routes:
-            raise PromptError(f"prompt {prompt.name!r} uses unknown route {prompt.route!r}")
+    # The image carries every prompt in git; a deployment may define only some routes.
+    unrouted = {n: p.route for n, p in prompts.items() if p.route not in config.routes}
+    prompts = {n: p for n, p in prompts.items() if n not in unrouted}
+    for name, route in sorted(unrouted.items()):
+        log.warning("prompt %r is not served: its route %r is not configured", name, route)
     if auth_required and not client_tokens:
         raise ValueError("auth is required but no client tokens were given")
 
@@ -257,12 +262,20 @@ def create_app(
                     "description": p.description,
                 }
                 for p in prompts.values()
-            ]
+            ],
+            "not_served": [{"name": n, "route": r} for n, r in sorted(unrouted.items())],
         }
 
     @app.post("/v1/prompts/{name}/run", dependencies=[Depends(authorize)])
     async def run_prompt(name: str, body: RunRequest, request: Request, response: Response):
         prompt = prompts.get(name)
+        if name in unrouted:
+            raise ApiError(
+                404,
+                "not_found",
+                f"prompt {name!r} needs route {unrouted[name]!r}, "
+                "which this deployment does not define",
+            )
         if prompt is None:
             raise ApiError(404, "not_found", f"unknown prompt {name!r}")
         try:

@@ -16,17 +16,19 @@ What the gateway does on its own, per provider and per pod:
 
 | Provider answers | Gateway |
 |---|---|
-| 5xx, timeout, connection error | Retries with jittered backoff while the retry budget allows (20% of requests, burst 10), then the next target. 5 failures in a row open the circuit for 30 s; one trial request then decides whether it closes. |
+| 5xx, connection error | Retries with jittered backoff while the retry budget allows (20% of requests, burst 10), then the next target. 5 failures in a row open the circuit for 30 s; one trial request then decides whether it closes. |
+| No answer within the provider's `timeout_seconds` | Next target at once, no retry; counts as a failure. While other targets remain, one attempt may use at most half the time left before the request deadline, so a hung provider still leaves time for the fallback. |
 | 429 rate limit | No retry. Cools that provider down for its `Retry-After` (capped at 120 s; 1 s if absent) and goes to the next target at once. |
-| 429 out of credit / quota | Next target at once; counts as a failure, so it opens the circuit. |
-| 401, 403, 404 | Next target; counts as a failure. Usually a bad key or model name. |
-| 400 | Returned to the caller. The request is wrong, so another provider would refuse it too. |
+| Out of credit (OpenAI: 429 `insufficient_quota`; Anthropic: 400 or 402 about the credit balance or billing) | Next target at once; counts as a failure, so it opens the circuit. |
+| 401, 402, 403, 404 | Next target; counts as a failure. Usually a bad key, model name or billing. |
+| Any other 400 | Returned to the caller. The request is wrong, so another provider would refuse it too. |
 | Too many requests in flight (`max_concurrency`) | Next target, without calling the provider. |
 | Nothing left to try | 429 `rate_limited` if every target was rate limited, cooling down or full; otherwise 503 `providers_unavailable`. Both carry `Retry-After`. |
 
 ## Provider outage
 
-**Alerts:** `LLMGatewayProviderCircuitOpen`, `LLMGatewayHighFallbackRate`, and
+**Alerts:** `LLMGatewayProviderCircuitOpen` (requests turned away by an open circuit on
+any pod, for 2 minutes), `LLMGatewayHighFallbackRate`, and
 `LLMGatewayRequestsFailing` (critical) if the fallback is not enough.
 
 **Check:**

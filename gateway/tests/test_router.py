@@ -9,6 +9,7 @@ from llm_gateway.providers import (
     Completion,
     Misconfigured,
     RateLimited,
+    TimedOut,
     Unavailable,
 )
 from llm_gateway.router import NoTargetAvailable, Router
@@ -234,3 +235,47 @@ async def test_deadline_stops_retries(clock):
 def test_readiness_needs_one_undrained_target(clock):
     router, *_ = make(clock, drained_a=True)
     assert router.has_usable_target()
+
+
+class Hangs(Stub):
+    """Never answers: uses its whole timeout, then times out."""
+
+    def __init__(self, name, clock):
+        super().__init__(name)
+        self.clock = clock
+        self.timeouts = []
+
+    async def complete(self, model, messages, max_tokens, temperature, timeout):
+        self.calls += 1
+        self.timeouts.append(timeout)
+        await self.clock.sleep(timeout)
+        raise TimedOut(f"{self.name} timed out")
+
+
+@pytest.mark.anyio
+async def test_a_hung_provider_leaves_time_for_the_fallback(clock):
+    # Defaults: 30 s provider timeout, 60 s request deadline, 2 attempts per target.
+    router, _, metrics, route = make(clock)
+    hung = Hangs("a", clock)
+    router.states["a"].provider = hung
+    started = clock()
+    result = await run(router, route)
+    assert result.provider == "b" and result.fallback
+    assert hung.calls == 1, "a timeout is not retried on the same provider"
+    assert hung.timeouts == [30]
+    assert clock() - started <= 60
+    assert value(metrics, "llm_gateway_provider_attempts_total", provider="a", model="ma",
+                 result="timeout") == 1  # fmt: skip
+
+
+@pytest.mark.anyio
+async def test_an_unexpected_error_does_not_leave_the_trial_request_stuck(clock):
+    down = [Unavailable("x", status=503)] * 3
+    router, _, _, route = make(clock, a=[*down, RuntimeError("bug"), "back"])
+    await run(router, route)
+    await run(router, route)  # circuit opens
+    clock.advance(30)
+    with pytest.raises(RuntimeError):
+        await run(router, route)  # the trial request blows up
+    clock.advance(30)
+    assert (await run(router, route)).provider == "a", "a new trial must be allowed"
