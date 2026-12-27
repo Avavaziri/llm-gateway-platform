@@ -1,7 +1,7 @@
 # syntax=docker/dockerfile:1
 # Build from the repository root so the image ships the prompts that were merged:
 #   docker build -f gateway/Dockerfile -t llm-gateway:dev .
-FROM python:3.13-slim AS build
+FROM python:3.15-slim AS build
 COPY --from=ghcr.io/astral-sh/uv:0.13.10 /uv /bin/uv
 ENV UV_COMPILE_BYTECODE=1 UV_LINK_MODE=copy UV_PYTHON_DOWNLOADS=never
 WORKDIR /app
@@ -10,7 +10,7 @@ RUN uv sync --frozen --no-dev --no-install-project
 COPY gateway/src ./src
 RUN uv sync --frozen --no-dev --no-editable
 
-FROM python:3.13-slim
+FROM python:3.15-slim
 RUN useradd --uid 10001 --no-create-home --shell /usr/sbin/nologin gateway
 WORKDIR /app
 COPY --from=build /app/.venv /app/.venv
